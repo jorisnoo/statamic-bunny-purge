@@ -66,7 +66,7 @@ it('purges every site when the invalidation rules are all', function () {
     // neither UrlInvalidated nor StaticCacheCleared.
     app(Invalidator::class)->invalidate(Mockery::mock(Entry::class));
 
-    Http::assertSent(fn (Request $request) => nativeTarget($request) === 'https://example.com');
+    Http::assertSentCount(1);
     Http::assertSent(fn (Request $request) => nativeTarget($request) === 'https://example.com/*');
 });
 

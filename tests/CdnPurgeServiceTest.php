@@ -8,31 +8,50 @@ use Noo\StatamicBunnyPurge\CdnPurgeService;
 use Noo\StatamicBunnyPurge\Exceptions\PurgeFailedException;
 use Noo\StatamicBunnyPurge\Exceptions\RateLimitedException;
 
-it('sends the exact url and the wildcard per site in separate requests when purging all', function () {
+it('purges a whole site with its wildcard alone', function () {
     Http::fake(['*' => Http::response('', 200)]);
     fakeSites(['default' => 'https://example.com/']);
 
     expect((new CdnPurgeService)->purgeAll())->toBeTrue();
 
-    Http::assertSentCount(2);
-    Http::assertSent(fn (Request $request) => nativeTarget($request) === 'https://example.com');
+    Http::assertSentCount(1);
     Http::assertSent(fn (Request $request) => nativeTarget($request) === 'https://example.com/*');
 });
 
 it('drops a wildcard another site already covers when purging all', function () {
+    Http::fake(['*' => Http::response('', 200)]);
     fakeSites([
         'english' => 'https://example.com/',
         'french' => 'https://example.com/fr/',
         'german' => 'https://example.de/',
     ]);
 
-    expect((new CdnPurgeService)->siteUrls())->toBe([
-        'https://example.com',
-        'https://example.com/fr',
-        'https://example.de',
-        'https://example.com/*',
-        'https://example.de/*',
-    ]);
+    (new CdnPurgeService)->purgeAll();
+
+    expect(Http::recorded()->map(fn (array $pair) => nativeTarget($pair[0]))->all())
+        ->toBe(['https://example.com/*', 'https://example.de/*']);
+});
+
+it('leaves out urls a wildcard in the same purge covers', function (array $urls, array $batches) {
+    expect((new CdnPurgeService)->batches($urls))->toBe($batches);
+})->with([
+    'section' => [
+        ['https://example.com/news/2026/a', 'https://example.com/news/*', 'https://example.com/news', 'https://example.com/newsroom'],
+        [['https://example.com/news/*'], ['https://example.com/news', 'https://example.com/newsroom']],
+    ],
+    'whole site' => [
+        ['https://example.com', 'https://example.com/opera', 'https://example.com/artists/*', 'https://example.com/*', 'https://example.de/opera'],
+        [['https://example.com/*'], ['https://example.de/opera']],
+    ],
+    'asterisk before the end' => [
+        ['https://example.com/*/feed', 'https://example.com/news/feed'],
+        [['https://example.com/*/feed'], ['https://example.com/news/feed']],
+    ],
+]);
+
+it('sends a site root once, without its trailing slash', function () {
+    expect((new CdnPurgeService)->batches(['https://example.com/', 'https://example.com', 'https://example.com/news/']))
+        ->toBe([['https://example.com/news/'], ['https://example.com']]);
 });
 
 it('never sends more than 50 urls in one request', function () {
@@ -43,11 +62,11 @@ it('never mixes exact and wildcard urls in one request', function () {
     $wildcards = array_map(fn (int $i) => "https://example.com/section-{$i}/*", range(1, 20));
     $batches = (new CdnPurgeService)->batches([
         ...$wildcards,
-        'https://example.com/',
+        'https://example.com/news/',
         ...exactUrls(60),
     ]);
 
-    expect(array_map('count', $batches))->toBe([50, 10, 15, 6]);
+    expect(array_map('count', $batches))->toBe([15, 6, 50, 10]);
 
     foreach ($batches as $batch) {
         $types = array_unique(array_map(CdnPurgeService::isWildcard(...), $batch));
@@ -56,7 +75,7 @@ it('never mixes exact and wildcard urls in one request', function () {
     }
 
     // A URL ending in a slash draws from Bunny's wildcard bucket.
-    expect($batches[3])->toContain('https://example.com/');
+    expect($batches[1])->toContain('https://example.com/news/');
 });
 
 it('uses the documented native POST query and preserves nested URL encoding', function () {

@@ -109,29 +109,19 @@ class CdnPurgeService
     }
 
     /**
-     * The base URL and a wildcard for every site. A wildcard already covered
-     * by another site's wildcard (a subdirectory multisite) is dropped, as it
-     * would only use up the small wildcard bucket.
+     * A wildcard for every site, which also purges the site's base URL.
+     * Batching drops a wildcard another site's wildcard already covers (a
+     * subdirectory multisite).
      *
      * @return list<string>
      */
     public function siteUrls(): array
     {
-        $baseUrls = Site::all()
-            ->map(fn (StatamicSite $site) => rtrim($site->absoluteUrl(), '/'))
+        return Site::all()
+            ->map(fn (StatamicSite $site) => rtrim($site->absoluteUrl(), '/').'/*')
             ->unique()
-            ->values();
-
-        $wildcardBases = $baseUrls->reject(
-            fn (string $url) => $baseUrls->contains(
-                fn (string $other) => $other !== $url && str_starts_with($url, "{$other}/")
-            )
-        );
-
-        return [
-            ...$baseUrls->all(),
-            ...$wildcardBases->map(fn (string $url) => "{$url}/*")->all(),
-        ];
+            ->values()
+            ->all();
     }
 
     public static function isWildcard(string $url): bool
@@ -140,22 +130,65 @@ class CdnPurgeService
     }
 
     /**
-     * Split URLs into requests of a single type, exact URLs first.
+     * Split URLs into requests of a single type, wildcards first. URLs that a
+     * wildcard in the same set already purges are left out, so a site-wide
+     * rule costs one request instead of one per cached page.
      *
      * @param  array<int, string>  $urls
      * @return list<list<string>>
      */
     public function batches(array $urls): array
     {
-        $urls = array_values(array_unique(array_filter($urls, 'filled')));
+        $urls = self::withoutCoveredUrls(array_map(
+            self::withoutRootSlash(...),
+            array_filter($urls, 'filled'),
+        ));
 
         $wildcards = array_values(array_filter($urls, [self::class, 'isWildcard']));
         $exact = array_values(array_diff($urls, $wildcards));
 
         return [
-            ...array_chunk($exact, self::EXACT_BATCH_LIMIT),
             ...array_chunk($wildcards, self::WILDCARD_BATCH_LIMIT),
+            ...array_chunk($exact, self::EXACT_BATCH_LIMIT),
         ];
+    }
+
+    /**
+     * Bunny purges a site root the same with or without its trailing slash,
+     * but charges the slashed form to the much smaller prefix bucket.
+     */
+    private static function withoutRootSlash(string $url): string
+    {
+        return preg_replace('~^([a-z][a-z0-9+.-]*://[^/?#]+)/$~i', '$1', $url);
+    }
+
+    /**
+     * Drop URLs a trailing-asterisk wildcard in the set covers. Bunny purges
+     * such a wildcard as a prefix, which includes the root page for "/*".
+     *
+     * @param  array<int, string>  $urls
+     * @return list<string>
+     */
+    private static function withoutCoveredUrls(array $urls): array
+    {
+        $urls = array_values(array_unique($urls));
+
+        $prefixes = array_map(
+            fn (string $wildcard) => substr($wildcard, 0, -1),
+            array_filter($urls, fn (string $url) => preg_match('~^[a-z][a-z0-9+.-]*://[^/?#*]+/[^*]*\*$~i', $url) === 1),
+        );
+
+        return array_values(array_filter($urls, function (string $url) use ($prefixes): bool {
+            $comparable = preg_replace('~^([a-z][a-z0-9+.-]*://[^/?#]+)$~i', '$1/', $url);
+
+            foreach ($prefixes as $prefix) {
+                if ($url !== "{$prefix}*" && str_starts_with($comparable, $prefix)) {
+                    return false;
+                }
+            }
+
+            return true;
+        }));
     }
 
     /**

@@ -12,7 +12,7 @@ use Noo\StatamicBunnyPurge\CdnPurgeService;
 use Noo\StatamicBunnyPurge\Jobs\Concerns\SendsPurgeRequests;
 
 /**
- * Purges every site: the base URLs first, then the wildcards.
+ * Purges every site with one wildcard per site.
  */
 class PurgeAllJob implements ShouldBeUniqueUntilProcessing, ShouldQueue
 {

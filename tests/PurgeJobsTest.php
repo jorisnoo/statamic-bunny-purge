@@ -31,12 +31,12 @@ it('does not wait before switching to the other bucket', function () {
     Http::fake(['*' => Http::response('', 200)]);
     Queue::fake();
 
-    (new PurgeUrlsJob(['https://example.com/opera', 'https://example.com/*']))
+    (new PurgeUrlsJob(['https://example.com/opera', 'https://example.de/*']))
         ->withFakeQueueInteractions()
         ->handle(new CdnPurgeService);
 
-    Http::assertSent(fn (Request $request) => nativeTarget($request) === 'https://example.com/opera');
-    Queue::assertPushed(PurgeUrlsJob::class, fn (PurgeUrlsJob $job) => $job->urls === ['https://example.com/*'] && $job->delay === 0);
+    Http::assertSent(fn (Request $request) => nativeTarget($request) === 'https://example.de/*');
+    Queue::assertPushed(PurgeUrlsJob::class, fn (PurgeUrlsJob $job) => $job->urls === ['https://example.com/opera'] && $job->delay === 0);
 });
 
 it('purges everything in single-type gateway batches of at most 50 urls', function () {
@@ -49,9 +49,9 @@ it('purges everything in single-type gateway batches of at most 50 urls', functi
 
     $sent = Http::recorded()->map(fn (array $pair) => $pair[0]['urls']);
 
-    expect($sent->map(fn (array $urls) => count($urls))->all())->toBe([50, 50, 20, 15, 5]);
+    expect($sent->map(fn (array $urls) => count($urls))->all())->toBe([15, 5, 50, 50, 20]);
     expect($sent->flatten()->sort()->values()->all())->toBe(collect([...$wildcards, ...exactUrls(120)])->sort()->values()->all());
-    Sleep::assertSequence([Sleep::sleep(10), Sleep::sleep(10), Sleep::sleep(30)]);
+    Sleep::assertSequence([Sleep::sleep(30), Sleep::sleep(10), Sleep::sleep(10)]);
 });
 
 it('releases a rate-limited job for the floored wait instead of dropping it', function () {
@@ -115,7 +115,7 @@ it('keeps retrying for an hour regardless of the worker tries', function () {
     }
 });
 
-it('purges every site with the base urls first and the wildcards next', function () {
+it('purges every site with one wildcard per host', function () {
     config()->set('queue.default', 'sync');
     Http::fake(['*' => Http::response('', 200)]);
     fakeSites(['english' => 'https://example.com/', 'french' => 'https://example.com/fr/']);
@@ -123,21 +123,20 @@ it('purges every site with the base urls first and the wildcards next', function
     PurgeAllJob::dispatch();
 
     expect(Http::recorded()->map(fn (array $pair) => nativeTarget($pair[0]))->all())->toBe([
-        'https://example.com', 'https://example.com/fr',
         'https://example.com/*',
     ]);
 });
 
-it('still attempts the wildcard purge on sync after the base request fails', function (int $status) {
+it('still attempts the next site on sync after a purge fails', function (int $status) {
     config(['queue.default' => 'sync']);
     Http::fakeSequence()->push('', $status)->push('', 200);
-    fakeSites(['english' => 'https://example.com/']);
+    fakeSites(['english' => 'https://example.com/', 'german' => 'https://example.de/']);
 
     PurgeAllJob::dispatch();
 
     expect(Http::recorded()->map(fn ($pair) => nativeTarget($pair[0]))->all())->toBe([
-        'https://example.com',
         'https://example.com/*',
+        'https://example.de/*',
     ]);
 })->with([429, 503, 400]);
 

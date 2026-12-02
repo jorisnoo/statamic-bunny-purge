@@ -62,8 +62,9 @@ With the default invalidator, resolved rules are sent to the CDN before their wi
 - Direct `UrlInvalidated` events are deduplicated and flushed at the end of the current request, Artisan command or queue job.
 - Statamic 6 background recache purges the resolved rules even when no local page is cached. After a successful authenticated warm request, the refreshed URL is purged again so the CDN cannot retain a copy it fetched from the old origin cache.
 - With `static_caching.invalidation.rules` set to `'all'`, Statamic flushes its whole static cache without firing an invalidation event. The package then purges every site, the same way it does when the static cache is cleared.
-- Each logical batch holds up to 50 exact or 15 prefix URLs. The native API receives individual requests; a custom gateway receives one JSON request per batch. Same-type batches are spaced 10 seconds apart for exact URLs, 30 seconds for prefixes. Switching buckets needs no delay.
-- A purge-all sends each site's base URL, then `<base URL>/*`. A wildcard covered by another site's wildcard (for example `/fr/*` under `/*`) is left out.
+- URLs a wildcard in the same purge already covers are left out, so a rule such as `/*` costs one request instead of one per cached page. A site root is sent without its trailing slash: Bunny purges both forms the same, but charges the slashed one to the prefix bucket.
+- Each logical batch holds up to 15 prefix or 50 exact URLs, prefixes first. The native API receives individual requests; a custom gateway receives one JSON request per batch. Same-type batches are spaced 30 seconds apart for prefixes, 10 seconds for exact URLs. Switching buckets needs no delay.
+- A purge-all sends `<base URL>/*` for each site, which also purges the base URL. A wildcard covered by another site's wildcard (for example `/fr/*` under `/*`) is left out.
 
 ### Asset and query variants
 
