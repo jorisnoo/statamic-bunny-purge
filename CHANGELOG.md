@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.2] - 2026-12-02
+
+### Fixed
+
+- URLs that a wildcard in the same purge already covers are left out, and wildcards are sent first. A rule such as `/*` used to send every cached page as an exact URL before the wildcard that covers them, which took minutes behind the rate limit; it now costs one request.
+- A site root is sent without its trailing slash. Bunny purges both forms the same, but charges the slashed one to the much smaller prefix bucket.
+- A purge-all sends one wildcard per site, which also purges the site's base URL, instead of the base URL followed by the wildcard.
+
 ## [0.6.1] - 2026-11-19
 
 ### Fixed
