@@ -64,7 +64,7 @@ With the default invalidator, resolved rules are sent to the CDN before their wi
 - With `static_caching.invalidation.rules` set to `'all'`, Statamic flushes its whole static cache without firing an invalidation event. The package then purges every site, the same way it does when the static cache is cleared.
 - URLs a wildcard in the same purge already covers are left out, so a rule such as `/*` costs one request instead of one per cached page. A site root is sent without its trailing slash: Bunny purges both forms the same, but charges the slashed one to the prefix bucket.
 - Each logical batch holds up to 15 prefix or 50 exact URLs, prefixes first. The native API receives individual requests; a custom gateway receives one JSON request per batch. Same-type batches are spaced 30 seconds apart for prefixes, 10 seconds for exact URLs. Switching buckets needs no delay.
-- A purge-all sends `<base URL>/*` for each site, which also purges the base URL. A wildcard covered by another site's wildcard (for example `/fr/*` under `/*`) is left out.
+- A purge-all sends `<base URL>/*` for each site. For a site in a subfolder, it also sends the homepage without a trailing slash (`/fr` alongside `/fr/*`). A root wildcard on the same host covers both, so only `/*` is sent in that case.
 
 ### Asset and query variants
 
@@ -74,9 +74,9 @@ Renaming/moving a public asset purges its previous public URL. Reupload and dele
 
 Run a queue worker with a persistent driver such as Redis or database. With a worker:
 
-- A rate-limited purge (HTTP 429) is released back onto the queue. It waits for the time the CDN asks for, but at least as long as the rate limit needs to refill (10 seconds for exact URLs, 30 seconds for wildcards) and at most 5 minutes.
+- A rate-limited purge (HTTP 429) goes back on the queue. It waits for the time the CDN asks for, but at least as long as the rate limit needs to refill (10 seconds for exact URLs, 30 seconds for wildcards) and at most 5 minutes.
 - Server errors and connection failures trigger retries with backoff. If a native batch has already made progress, only unfinished URLs are queued again. Slow batches yield between requests to leave room within Laravel's default worker timeout.
-- Jobs keep retrying for up to an hour, independent of the worker's `--tries`, and then land in `failed_jobs`.
+- Time waiting for a worker does not count against retries. The one-hour window starts with the first attempt, regardless of the worker's `--tries`. Expired retries land in `failed_jobs`.
 - A purge the CDN rejects (another 4xx, such as a bad API key) is not retried. The job fails right away so it shows up in `failed_jobs`.
 
 The `sync` driver (and Laravel's in-process `deferred` queue) cannot release or retry a request. Remaining independent URLs are still attempted. The process waits for the next same-type batch and honors a 429 cooldown before sending more URLs of that type. Use a persistent worker to keep these waits out of editor requests.

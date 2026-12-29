@@ -109,16 +109,19 @@ class CdnPurgeService
     }
 
     /**
-     * A wildcard for every site, which also purges the site's base URL.
-     * Batching drops a wildcard another site's wildcard already covers (a
-     * subdirectory multisite).
+     * A subfolder prefix misses its slashless homepage. Batching removes
+     * both targets when a broader wildcard already covers them.
      *
      * @return list<string>
      */
     public function siteUrls(): array
     {
         return Site::all()
-            ->map(fn (StatamicSite $site) => rtrim($site->absoluteUrl(), '/').'/*')
+            ->flatMap(function (StatamicSite $site) {
+                $base = rtrim($site->absoluteUrl(), '/');
+
+                return parse_url($base, PHP_URL_PATH) ? [$base.'/*', $base] : [$base.'/*'];
+            })
             ->unique()
             ->values()
             ->all();
