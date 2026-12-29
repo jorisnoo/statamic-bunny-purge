@@ -194,3 +194,20 @@ it('checkpoints a slow native batch before the default worker timeout', function
     Http::assertSentCount(1);
     Queue::assertPushed(PurgeUrlsJob::class, fn ($job) => $job->urls === array_slice($urls, 1));
 });
+
+it('purges slashless homepages as well as prefixes for subfolder-only sites', function () {
+    config(['queue.default' => 'sync']);
+    Http::fake();
+    fakeSites([
+        'german' => 'https://example.com/de/',
+        'french' => 'https://example.com/fr',
+        'nested' => 'https://example.com/de/at/',
+    ]);
+
+    PurgeAllJob::dispatch();
+
+    expect(Http::recorded()->map(fn ($pair) => nativeTarget($pair[0]))->all())->toBe([
+        'https://example.com/de/*', 'https://example.com/fr/*',
+        'https://example.com/de', 'https://example.com/fr',
+    ]);
+});

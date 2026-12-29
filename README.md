@@ -64,7 +64,7 @@ With the default invalidator, resolved rules are sent to the CDN before their wi
 - With `static_caching.invalidation.rules` set to `'all'`, Statamic flushes its whole static cache without firing an invalidation event. The package then purges every site, the same way it does when the static cache is cleared.
 - URLs a wildcard in the same purge already covers are left out, so a rule such as `/*` costs one request instead of one per cached page. A site root is sent without its trailing slash: Bunny purges both forms the same, but charges the slashed one to the prefix bucket.
 - Each logical batch holds up to 15 prefix or 50 exact URLs, prefixes first. The native API receives individual requests; a custom gateway receives one JSON request per batch. Same-type batches are spaced 30 seconds apart for prefixes, 10 seconds for exact URLs. Switching buckets needs no delay.
-- A purge-all sends `<base URL>/*` for each site, which also purges the base URL. A wildcard covered by another site's wildcard (for example `/fr/*` under `/*`) is left out.
+- A purge-all sends `<base URL>/*` for each site. For a site in a subfolder, it also sends the homepage without a trailing slash (`/fr` alongside `/fr/*`). A root wildcard on the same host covers both, so only `/*` is sent in that case.
 
 ### Asset and query variants
 
