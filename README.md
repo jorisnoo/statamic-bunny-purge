@@ -74,9 +74,9 @@ Renaming/moving a public asset purges its previous public URL. Reupload and dele
 
 Run a queue worker with a persistent driver such as Redis or database. With a worker:
 
-- A rate-limited purge (HTTP 429) is released back onto the queue. It waits for the time the CDN asks for, but at least as long as the rate limit needs to refill (10 seconds for exact URLs, 30 seconds for wildcards) and at most 5 minutes.
+- A rate-limited purge (HTTP 429) goes back on the queue. It waits for the time the CDN asks for, but at least as long as the rate limit needs to refill (10 seconds for exact URLs, 30 seconds for wildcards) and at most 5 minutes.
 - Server errors and connection failures trigger retries with backoff. If a native batch has already made progress, only unfinished URLs are queued again. Slow batches yield between requests to leave room within Laravel's default worker timeout.
-- Jobs keep retrying for up to an hour, independent of the worker's `--tries`, and then land in `failed_jobs`.
+- Time waiting for a worker does not count against retries. The one-hour window starts with the first attempt, regardless of the worker's `--tries`. Expired retries land in `failed_jobs`.
 - A purge the CDN rejects (another 4xx, such as a bad API key) is not retried. The job fails right away so it shows up in `failed_jobs`.
 
 The `sync` driver (and Laravel's in-process `deferred` queue) cannot release or retry a request. Remaining independent URLs are still attempted. The process waits for the next same-type batch and honors a 429 cooldown before sending more URLs of that type. Use a persistent worker to keep these waits out of editor requests.

@@ -7,10 +7,10 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Sleep;
 use Noo\StatamicBunnyPurge\CdnPurgeService;
-use Noo\StatamicBunnyPurge\Exceptions\PurgeFailedException;
 use Noo\StatamicBunnyPurge\Jobs\PurgeAllJob;
 use Noo\StatamicBunnyPurge\Jobs\PurgeUrlJob;
 use Noo\StatamicBunnyPurge\Jobs\PurgeUrlsJob;
+use Noo\StatamicBunnyPurge\Jobs\RetryPurgeJob;
 
 it('sends one gateway batch per run and queues the rest after the bucket refills', function () {
     config(['statamic.bunny-purge.api_url' => 'https://gateway.example.com/purge']);
@@ -54,33 +54,36 @@ it('purges everything in single-type gateway batches of at most 50 urls', functi
     Sleep::assertSequence([Sleep::sleep(30), Sleep::sleep(10), Sleep::sleep(10)]);
 });
 
-it('releases a rate-limited job for the floored wait instead of dropping it', function () {
+it('queues a rate-limited retry for the floored wait instead of dropping it', function () {
     Http::fake(['*' => Http::response(['type' => 'prefix', 'retry_after_seconds' => 2], 429, ['Retry-After' => '2'])]);
     Queue::fake();
 
     $job = (new PurgeUrlsJob(['https://example.com/*', 'https://example.com/fr/*']))->withFakeQueueInteractions();
     $job->handle(new CdnPurgeService);
 
-    $job->assertReleased(CdnPurgeService::WILDCARD_PACING_SECONDS);
+    Queue::assertPushed(RetryPurgeJob::class, fn ($retry) => $retry->delay === CdnPurgeService::WILDCARD_PACING_SECONDS
+        && $retry->urls === ['https://example.com/*']);
     $job->assertNotFailed();
-    Queue::assertNothingPushed();
 });
 
-it('releases a rate-limited single-url job', function () {
+it('retries a rate-limited single-url job', function () {
+    Queue::fake();
     Http::fake(['*' => Http::response('', 429, ['Retry-After' => '45'])]);
 
     $job = (new PurgeUrlJob('https://example.com/opera'))->withFakeQueueInteractions();
     $job->handle(new CdnPurgeService);
 
-    $job->assertReleased(45);
+    Queue::assertPushed(RetryPurgeJob::class, fn ($retry) => $retry->delay === 45);
 });
 
-it('throws on a server error so the queue retries the purge', function () {
+it('schedules a retry on a server error', function () {
+    Queue::fake();
     Http::fake(['*' => Http::response('down', 503)]);
 
     $job = (new PurgeUrlJob('https://example.com/opera'))->withFakeQueueInteractions();
 
-    expect(fn () => $job->handle(new CdnPurgeService))->toThrow(PurgeFailedException::class);
+    $job->handle(new CdnPurgeService);
+    Queue::assertPushed(RetryPurgeJob::class, fn ($retry) => $retry->delay === 10 && $retry->urls === [$job->url]);
 });
 
 it('fails a rejected purge so it reaches failed_jobs, and still purges the rest', function () {
@@ -104,15 +107,6 @@ it('logs instead of throwing when it cannot be retried', function () {
     (new PurgeUrlJob('https://example.com/opera'))->handle(new CdnPurgeService);
 
     Http::assertSentCount(1);
-});
-
-it('keeps retrying for an hour regardless of the worker tries', function () {
-    $this->freezeTime();
-
-    foreach ([new PurgeUrlJob('https://example.com/opera'), new PurgeUrlsJob(['https://example.com/opera']), new PurgeAllJob] as $job) {
-        expect($job->retryUntil()->getTimestamp())->toBe(now()->addHour()->getTimestamp())
-            ->and($job->backoff())->not->toBeEmpty();
-    }
 });
 
 it('purges every site with one wildcard per host', function () {
@@ -147,10 +141,9 @@ it('keeps the entire pending URL set on a worker retry', function () {
     $urls = exactUrls(55);
     $job = (new PurgeUrlsJob($urls))->withFakeQueueInteractions();
     $job->handle(new CdnPurgeService);
-    $job->assertReleased();
-    Queue::assertNothingPushed();
+    Queue::assertPushed(RetryPurgeJob::class, fn ($retry) => $retry->urls === $urls);
 
-    (new PurgeUrlsJob($job->urls))->withFakeQueueInteractions()->handle(new CdnPurgeService);
+    Queue::pushed(RetryPurgeJob::class)->first()->withFakeQueueInteractions()->handle(new CdnPurgeService);
     Queue::assertPushed(PurgeUrlsJob::class, fn ($next) => $next->urls === array_slice($urls, 50));
 });
 
@@ -176,7 +169,7 @@ it('queues only unfinished native URLs after a partial batch', function (int $st
     $job = (new PurgeUrlsJob($urls))->onQueue('cdn')->withFakeQueueInteractions();
     $job->handle(new CdnPurgeService);
     expect(Http::recorded()->map(fn ($pair) => nativeTarget($pair[0]))->all())->toBe(array_slice($urls, 0, 2));
-    Queue::assertPushed(PurgeUrlsJob::class, fn ($next) => $next->urls === array_slice($urls, $retry ? 1 : 2)
+    Queue::assertPushed($retry ? RetryPurgeJob::class : PurgeUrlsJob::class, fn ($next) => $next->urls === array_slice($urls, $retry ? 1 : 2)
         && $next->delay === $delay && $next->queue === 'cdn');
     $retry ? $job->assertNotFailed() : $job->assertFailed();
 })->with([[429, true, 45], [503, true, 10], [400, false, 10]]);

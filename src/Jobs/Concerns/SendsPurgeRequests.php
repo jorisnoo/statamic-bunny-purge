@@ -2,12 +2,12 @@
 
 namespace Noo\StatamicBunnyPurge\Jobs\Concerns;
 
-use DateTimeInterface;
 use Illuminate\Queue\Jobs\SyncJob;
 use Noo\StatamicBunnyPurge\CdnPurgeService;
 use Noo\StatamicBunnyPurge\Exceptions\PurgeFailedException;
 use Noo\StatamicBunnyPurge\Exceptions\RateLimitedException;
 use Noo\StatamicBunnyPurge\Jobs\PurgeUrlsJob;
+use Noo\StatamicBunnyPurge\Jobs\RetryPurgeJob;
 
 /**
  * Each run sends one logical batch. After a partial native batch, a new
@@ -16,19 +16,13 @@ use Noo\StatamicBunnyPurge\Jobs\PurgeUrlsJob;
 trait SendsPurgeRequests
 {
     /**
-     * Keep retrying rate-limited and failed purges for an hour. This also
-     * overrides the worker's --tries, which would otherwise fail a job on
-     * its first release.
+     * Initial dispatch has no deadline. Laravel reads the retry job's
+     * property first when queueing, but calls this method on queue:retry
+     * to clear the expired deadline for a fresh attempt.
      */
-    public function retryUntil(): DateTimeInterface
+    public function retryUntil(): ?int
     {
-        return now()->addHour();
-    }
-
-    /** @return list<int> */
-    public function backoff(): array
-    {
-        return [CdnPurgeService::EXACT_PACING_SECONDS, 30, 60, 120, 300];
+        return null;
     }
 
     /**
@@ -44,6 +38,8 @@ trait SendsPurgeRequests
             return;
         }
 
+        $deadline = $this->job->retryUntil();
+        $firstAttemptDeadline = now()->addHour()->getTimestamp();
         $batches = $cdnPurgeService->batches($urls);
         $batch = array_shift($batches);
 
@@ -66,10 +62,20 @@ trait SendsPurgeRequests
             }
 
             if ($e->retryable) {
-                if ($offset > 0) {
+                // Releasing the original job would reuse its undated payload.
+                // Once a deadline is queued, Laravel can handle further retries.
+                if ($deadline === null || $offset > 0) {
                     array_unshift($batches, array_slice($batch, $offset));
-                    $delay = $e instanceof RateLimitedException ? $e->retryAfter : CdnPurgeService::pacingSeconds($batch);
-                    $this->dispatchRemaining($batch, $batches, $delay);
+                    $delay = match (true) {
+                        $e instanceof RateLimitedException => $e->retryAfter,
+                        $offset > 0 => CdnPurgeService::pacingSeconds($batch),
+                        default => CdnPurgeService::EXACT_PACING_SECONDS,
+                    };
+
+                    RetryPurgeJob::dispatch(array_merge(...$batches), $deadline ?? $firstAttemptDeadline)
+                        ->onConnection($this->connection)
+                        ->onQueue($this->queue)
+                        ->delay($delay);
 
                     return;
                 }
@@ -101,7 +107,7 @@ trait SendsPurgeRequests
      * @param  list<string>  $sent
      * @param  list<list<string>>  $remaining
      */
-    private function dispatchRemaining(array $sent, array $remaining, ?int $delay = null): void
+    private function dispatchRemaining(array $sent, array $remaining): void
     {
         if ($remaining === []) {
             return;
@@ -113,6 +119,6 @@ trait SendsPurgeRequests
         PurgeUrlsJob::dispatch(array_merge(...$remaining))
             ->onConnection($this->connection)
             ->onQueue($this->queue)
-            ->delay($delay ?? ($sameBucket ? CdnPurgeService::pacingSeconds($sent) : 0));
+            ->delay($sameBucket ? CdnPurgeService::pacingSeconds($sent) : 0);
     }
 }
