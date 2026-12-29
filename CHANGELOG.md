@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.3] - 2026-12-29
+
+### Fixed
+
+- Purges that wait in the queue for more than an hour are now sent. The one-hour retry window starts with the first attempt instead of when the purge is queued, so a busy or paused worker no longer fails them unsent.
+- A purge-all also clears the homepage of a site in a subfolder. It sends `/fr` alongside `/fr/*`, because the wildcard alone misses the address without a trailing slash.
+
 ## [0.6.2] - 2026-12-02
 
 ### Fixed
